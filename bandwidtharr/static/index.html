@@ -395,7 +395,7 @@ function timingText(lastCheckAt, nextCheckAt) {
   return parts.join(' · ');
 }
 
-function updateLink(linkEnabled, activeLink, linkOk, linkError, totalMbps, lastCheckAt, nextCheckAt) {
+function updateLink(linkEnabled, activeLink, linkOk, linkError, linkIsp, totalMbps, lastCheckAt, nextCheckAt) {
   linkStatusEl.classList.toggle('show', linkEnabled);
   linkLogCardEl.classList.toggle('show', linkEnabled);
   if (!linkEnabled) return;
@@ -407,10 +407,10 @@ function updateLink(linkEnabled, activeLink, linkOk, linkError, totalMbps, lastC
     linkStatusTextEl.textContent = 'unknown · ' + (linkError || 'detector error');
     linkStatusDetailEl.textContent = '';
   } else if (activeLink === 'backup') {
-    linkStatusTextEl.textContent = 'backup · throttled to ' + fmt(totalMbps);
+    linkStatusTextEl.textContent = 'backup · throttled to ' + fmt(totalMbps) + (linkIsp ? ' · ' + linkIsp : '');
     linkStatusDetailEl.textContent = timingText(lastCheckAt, nextCheckAt);
   } else {
-    linkStatusTextEl.textContent = 'primary';
+    linkStatusTextEl.textContent = 'primary' + (linkIsp ? ' · ' + linkIsp : '');
     linkStatusDetailEl.textContent = timingText(lastCheckAt, nextCheckAt);
   }
 }
@@ -461,7 +461,7 @@ async function poll() {
       totalLineEl.textContent = 'waiting for both apps to respond';
     }
 
-    updateLink(s.link_enabled, s.active_link, s.link_ok, s.link_error, total, s.last_link_check_at, s.next_link_check);
+    updateLink(s.link_enabled, s.active_link, s.link_ok, s.link_error, s.link_isp, total, s.last_link_check_at, s.next_link_check);
     updateLinkLog(s.link_events);
     drawGraph(s.history, s.total);
 

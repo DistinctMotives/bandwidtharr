@@ -344,6 +344,7 @@ def test_link_failover_swaps_budget_notifies_and_logs_event():
     assert snap["link_events"][0][1:] == (PRIMARY, BACKUP, 800, 50)
     assert len(h.slack.messages) == 1
     assert "failed over" in h.slack.messages[0]
+    assert snap["link_isp"] == "detail"
 
     h.detector.reading = PRIMARY
     snap = h.run(2)

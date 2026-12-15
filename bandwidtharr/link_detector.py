@@ -3,8 +3,9 @@ failed over from a wired connection to Starlink or 5G), so main.py can swap
 in a lower total budget while on backup.
 
 A detector is anything with `check() -> (state, detail)`: state is PRIMARY or
-BACKUP, detail a short human-readable string for display ("" if nothing
-meaningful). `build_link_detector()` selects `AsnMatchDetector`, which
+BACKUP, detail the detected ISP/org name for display ("" if nothing
+meaningful) -- never the public IP, as it's shown on the unauthenticated
+dashboard. `build_link_detector()` selects `AsnMatchDetector`, which
 classifies the ASN/org behind the current public IP via plain DNS queries
 against Team Cymru's free public IP-to-ASN service -- no third-party HTTP
 call. BACKUP_ISP_MATCH is required whenever LINK_DETECTOR=public_ip is set.
@@ -150,14 +151,6 @@ def classify_isp(isp_string: str, backup_match: str) -> str:
     return BACKUP if backup_terms and any(term in haystack for term in backup_terms) else PRIMARY
 
 
-def _format_detail(ip: str, isp_string: str) -> str:
-    """Human-readable "ip (isp)" string for dashboard display, gracefully
-    handling either half being empty."""
-    if ip and isp_string:
-        return f"{ip} ({isp_string})"
-    return ip or isp_string
-
-
 # Team Cymru's TXT queries go here rather than to DNS_RESOLVER: OpenDNS
 # intermittently SERVFAILs them (about half the time, seen 2026-12-15), while
 # Cloudflare answers reliably. The public-IP query has to stay on OpenDNS.
@@ -201,7 +194,7 @@ class AsnMatchDetector:
                     f"ASN lookup failed: {str(e).replace(ip, '***').replace(reversed_ip, '***')}"
                 ) from None
             self._cached_ip = ip
-        return classify_isp(self._cached_org_name, self.backup_match), _format_detail(ip, self._cached_org_name)
+        return classify_isp(self._cached_org_name, self.backup_match), self._cached_org_name
 
 
 class LinkStateTracker:

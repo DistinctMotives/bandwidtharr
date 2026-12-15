@@ -178,6 +178,7 @@ class Controller:
         self.next_link_check = 0.0
         self.link_ok = True
         self.link_error: str | None = None
+        self.link_isp = ""
         self.last_link_check_at: float | None = None
         self.link_fail_count = 0
         self.last_applied_upload_limit: float | None = None
@@ -246,7 +247,7 @@ class Controller:
             sab_speed=sab_speed, sab_limit=arbitrator.sab_limit,
             qbit_ok=qbit_ok, sab_ok=sab_ok, qbit_error=qbit_error, sab_error=sab_error,
             link_enabled=cfg.link_enabled, active_link=self.link_tracker.confirmed,
-            link_ok=self.link_ok, link_error=self.link_error,
+            link_ok=self.link_ok, link_error=self.link_error, link_isp=self.link_isp,
             last_link_check_at=self.last_link_check_at, next_link_check=self.next_link_check,
         )
 
@@ -291,6 +292,7 @@ class Controller:
             confirmed_link = self.link_tracker.observe(reading)
             self.link_ok = True
             self.link_error = None
+            self.link_isp = detail
             if confirmed_link != previous_link:
                 link_event = self._on_link_flip(now, previous_link, confirmed_link, detail)
         except Exception as e:
