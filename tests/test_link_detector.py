@@ -189,7 +189,9 @@ def test_asn_queries_use_cloudflare_not_dns_resolver(monkeypatch):
 
     monkeypatch.setattr(ld, "_query_a_record", fake_a)
     monkeypatch.setattr(ld, "_query_txt_record", fake_txt)
-    AsnMatchDetector("myip.opendns.com", "208.67.222.222", "Starlink").check()
+    reading, detail = AsnMatchDetector("myip.opendns.com", "208.67.222.222", "Starlink").check()
+
+    assert detail == "EXAMPLE-AS Example ISP, NO"  # ISP only: the dashboard must never show the IP
 
     assert a_resolvers == ["208.67.222.222"]
     assert txt_resolvers == ["1.1.1.1", "1.1.1.1"]

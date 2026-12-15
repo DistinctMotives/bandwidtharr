@@ -25,7 +25,7 @@ class SharedState:
         self._latest: dict = dict(
             total=0.0, qbit_speed=0.0, qbit_limit=0.0, sab_speed=0.0, sab_limit=0.0,
             qbit_ok=False, sab_ok=False, qbit_error=None, sab_error=None,
-            link_enabled=False, active_link=PRIMARY, link_ok=True, link_error=None,
+            link_enabled=False, active_link=PRIMARY, link_ok=True, link_error=None, link_isp="",
             last_link_check_at=None, next_link_check=None,
         )
         self._history: deque = deque(maxlen=history_len)
