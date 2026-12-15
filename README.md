@@ -141,10 +141,10 @@ BACKUP_ISP_MATCH=Starlink,SpaceX,Space Exploration
 
 ### How it works
 
-- **Lookup:** three plain DNS queries against [Team Cymru's free public
-  IP-to-ASN service](https://www.team-cymru.com/ip-asn-mapping) -- one to
-  learn your current public IP, two more for the ASN/org name behind it.
-  No third-party HTTP call.
+- **Lookup:** three plain DNS queries -- one to OpenDNS to learn your
+  current public IP, two more to [Team Cymru's free public IP-to-ASN
+  service](https://www.team-cymru.com/ip-asn-mapping) (via Cloudflare's
+  `1.1.1.1`) for the ASN/org name behind it. No third-party HTTP call.
 - **Classification:** `BACKUP_ISP_MATCH` matches against who's actually
   serving your traffic, so it's correct from the first check regardless
   of which link is active at startup, and unaffected by your primary

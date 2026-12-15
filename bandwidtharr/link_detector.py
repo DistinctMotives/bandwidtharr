@@ -158,14 +158,20 @@ def _format_detail(ip: str, isp_string: str) -> str:
     return ip or isp_string
 
 
+# Team Cymru's TXT queries go here rather than to DNS_RESOLVER: OpenDNS
+# intermittently SERVFAILs them (about half the time, seen 2026-12-15), while
+# Cloudflare answers reliably. The public-IP query has to stay on OpenDNS.
+ASN_RESOLVER = "1.1.1.1"
+
+
 class AsnMatchDetector:
     """Default lookup mechanism: identifies the ASN/org behind your current
     public IP via up to three plain DNS queries -- no third-party HTTP call.
     A query for `lookup_host` sent straight to `resolver` (e.g. OpenDNS's
     myip.opendns.com special-cases that hostname to echo back the querying
     source IP) gets the current public IP; the ASN/org behind it (via Team
-    Cymru's free public IP-to-ASN DNS service) is cached and only re-looked-up
-    when that IP actually changes. All queries in a single check share one
+    Cymru's free public IP-to-ASN DNS service, queried through ASN_RESOLVER)
+    is cached and only re-looked-up when that IP actually changes. All queries in a single check share one
     overall `timeout` budget rather than each getting a full timeout of
     their own.
     """
@@ -183,7 +189,7 @@ class AsnMatchDetector:
         ip = _query_a_record(self.lookup_host, self.resolver, _remaining(deadline))
         if ip != self._cached_ip:
             try:
-                self._cached_org_name = _query_asn_org_name(ip, self.resolver, deadline)
+                self._cached_org_name = _query_asn_org_name(ip, ASN_RESOLVER, deadline)
             except Exception as e:
                 # The ASN queries embed the public IP (plainly, and reversed
                 # in the query hostname), and a check's error string ends up

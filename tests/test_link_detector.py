@@ -172,3 +172,24 @@ def test_dns_error_rcode_raises_clear_error(monkeypatch, rcode, name):
 
     with pytest.raises(ValueError, match=f"failed: {name}"):
         ld._query_a_record("myip.opendns.com", "208.67.222.222", 1.0)
+
+
+def test_asn_queries_use_cloudflare_not_dns_resolver(monkeypatch):
+    import bandwidtharr.link_detector as ld
+
+    a_resolvers, txt_resolvers = [], []
+
+    def fake_a(hostname, resolver, timeout):
+        a_resolvers.append(resolver)
+        return "203.0.113.7"
+
+    def fake_txt(hostname, resolver, timeout):
+        txt_resolvers.append(resolver)
+        return "64500 | 203.0.113.0/24 | NO | ripencc | 2020-01-01" if "origin" in hostname else "64500 | NO | ripencc | 2020-01-01 | EXAMPLE-AS Example ISP, NO"
+
+    monkeypatch.setattr(ld, "_query_a_record", fake_a)
+    monkeypatch.setattr(ld, "_query_txt_record", fake_txt)
+    AsnMatchDetector("myip.opendns.com", "208.67.222.222", "Starlink").check()
+
+    assert a_resolvers == ["208.67.222.222"]
+    assert txt_resolvers == ["1.1.1.1", "1.1.1.1"]
