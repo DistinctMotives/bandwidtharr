@@ -296,9 +296,12 @@ class Arbitrator:
         fairness_changed = new_qbit_fair_share != self.qbit_fair_share or new_sab_limit != self.sab_limit
 
         overshoot_penalty = self.overshoot_compensator.update(qbit_speed + sab_speed, total)
-        new_qbit_limit = new_qbit_fair_share
+        # The faster correction timer may only adjust the committed share.
+        # A proposed transfer must wait for SAB's matching update.
+        base_share = new_qbit_fair_share if fairness_allowed else self.qbit_fair_share
+        new_qbit_limit = base_share
         if overshoot_penalty > 0:
-            new_qbit_limit = max(total * MIN_SHARE_FRACTION, new_qbit_fair_share - overshoot_penalty)
+            new_qbit_limit = max(total * MIN_SHARE_FRACTION, base_share - overshoot_penalty)
 
         # Overshoot correction reacts faster than fairness reallocation (it's
         # a budget-safety mechanism, not a fairness one), but still needs

@@ -60,3 +60,11 @@ def test_call_full_traceback_never_contains_the_key(monkeypatch):
         formatted = "".join(traceback.format_exception(type(e), e, e.__traceback__))
 
     assert "supersecretkey123" not in formatted
+
+
+def test_speed_poll_captures_absolute_limit(monkeypatch):
+    client = SabnzbdClient("http://sab.example", "test")
+    queue = {"kbpersec": "2", "speedlimit_abs": "12345"}
+    monkeypatch.setattr(client, "_call", lambda params: {"queue": queue})
+    assert client.get_download_speed() == 2048
+    assert client.download_limit == 12345

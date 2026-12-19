@@ -117,6 +117,7 @@ class FakeApp:
         self.reachable = True
         self.fail_sets = False
         self.download_limits = []
+        self.download_limit = self.upload_limit = None
         self.upload_limits = []
 
     def get_download_speed(self):
@@ -404,3 +405,115 @@ def test_upload_limit_untouched_when_not_configured():
     h = Harness()
     h.run(3)
     assert h.qbit.upload_limits == []
+
+
+@pytest.mark.parametrize("missing", ["sab", "qbit"])
+def test_failover_clamps_survivor_during_blip_and_retries(missing):
+    h = link_harness()
+    h.run()
+    peer = getattr(h, missing)
+    survivor = h.sab if peer is h.qbit else h.qbit
+    peer.reachable = False
+    h.detector.reading = BACKUP
+    survivor.fail_sets = True
+    h.run(2)
+    survivor.fail_sets = False
+    h.run()
+    assert survivor.download_limits == [TOTAL, BACKUP_TOTAL]
+    assert peer.download_limits == [TOTAL]
+    assert h.controller.pending_rebaseline
+    peer.reachable = True
+    h.run()
+    assert peer.download_limits[-1] == BACKUP_TOTAL
+
+
+def test_failover_clamps_survivor_on_confirmation_cycle():
+    h = link_harness()
+    h.run()
+    h.sab.reachable = False
+    h.detector.reading = BACKUP
+    assert h.run(2)["qbit_limit"] == BACKUP_TOTAL
+
+
+def test_correction_cannot_borrow_pending_share():
+    h = Harness(total=mbps_to_bytes(100))
+    h.qbit.speed = h.sab.speed = mbps_to_bytes(50)
+    h.run()
+    h.qbit.speed = mbps_to_bytes(55)
+    h.run(4)
+    h.qbit.speed, h.sab.speed = mbps_to_bytes(50), mbps_to_bytes(10)
+    snap = h.run()
+    assert snap["qbit_limit"] == mbps_to_bytes(45)
+    assert snap["sab_limit"] == mbps_to_bytes(50)
+    snap = h.run(5)
+    assert snap["qbit_limit"] == mbps_to_bytes(80)
+    assert snap["sab_limit"] == mbps_to_bytes(20)
+
+
+def test_reconciles_drift_without_rewriting_matching_limits():
+    upload = mbps_to_bytes(40)
+    h = Harness(qbit_upload_limit=upload)
+    h.run()
+    h.qbit.download_limit = h.sab.download_limit = TOTAL
+    h.qbit.upload_limit = upload
+    h.run(20)
+    assert h.qbit.download_limits == h.sab.download_limits == [TOTAL]
+    assert h.qbit.upload_limits == [upload]
+    h.qbit.download_limit = h.sab.download_limit = h.qbit.upload_limit = 0
+    h.run(20)
+    assert h.qbit.download_limits == h.sab.download_limits == [TOTAL, TOTAL]
+    assert h.qbit.upload_limits == [upload, upload]
+
+
+def test_recovery_refreshes_unchanged_caps_without_readback():
+    h = Harness(qbit_upload_limit=100000)
+    h.run()
+    h.qbit.reachable = False
+    h.run(21)
+    h.qbit.reachable = True
+    h.run()
+    assert h.qbit.download_limits == [TOTAL, TOTAL]
+    assert h.qbit.upload_limits == [100000, 100000]
+
+
+@pytest.mark.parametrize("name,value", [
+    ("TOTAL_LIMIT_MBPS", "nan"), ("BACKUP_TOTAL_LIMIT_MBPS", "0"),
+    ("POLL_INTERVAL_SECONDS", "-1"), ("LINK_CHECK_INTERVAL_SECONDS", "0"),
+    ("LINK_CHECK_IDLE_INTERVAL_SECONDS", "inf"), ("ACTIVE_THRESHOLD_MBPS", "-1"),
+    ("REALLOCATION_SETTLE_SECONDS", "-1"), ("OVERSHOOT_SETTLE_SECONDS", "nan"),
+    ("LINK_CHECK_MIN_SPEED_MBPS", "-1"), ("QBIT_UPLOAD_LIMIT_MBPS", "-1"),
+    ("QBIT_UPLOAD_LIMIT_BACKUP_MBPS", "inf"), ("LINK_FAILOVER_CONFIRM_COUNT", "0"),
+    ("WEB_PORT", "65536"), ("WEB_PORT", "abc"), ("TOTAL_LIMIT_MBPS", "oops"),
+])
+def test_invalid_config_names_variable(name, value):
+    with pytest.raises(ValueError, match=name):
+        Config.from_env({name: value})
+
+
+def test_clock_steps_do_not_change_cadence_or_fairness():
+    h = Harness(link_check_interval=30, link_check_idle_interval=30)
+    wall = Clock()
+    h.controller.clock = wall
+    h.qbit.speed = h.sab.speed = TOTAL / 2
+    h.run()
+    wall.t += 86400
+    h.sab.speed = TOTAL / 10
+    snap = h.run()
+    assert snap["next_link_check"] == wall.t + 27
+    assert h.detector.checks == 1
+    assert snap["qbit_limit"] == TOTAL / 2
+    wall.t -= 172800
+    snap = h.run(9)
+    assert h.detector.checks == 2
+    assert snap["last_link_check_at"] == wall.t
+    assert snap["qbit_limit"] == TOTAL * 0.8
+
+
+def test_failed_ceiling_reduction_retries_inside_settle_window():
+    h = link_harness()
+    h.run()
+    h.detector.reading = BACKUP
+    h.qbit.fail_sets = True
+    assert not h.run(2)["qbit_ok"]
+    h.qbit.fail_sets = False
+    assert h.run()["qbit_limit"] == BACKUP_TOTAL

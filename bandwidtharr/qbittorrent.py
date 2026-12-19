@@ -8,6 +8,8 @@ class QBittorrentClient:
         self.password = password
         self.timeout = timeout
         self.session = requests.Session()
+        self.download_limit: int | None = None
+        self.upload_limit: int | None = None
         self._logged_in = False
 
     def _login(self) -> None:
@@ -41,6 +43,8 @@ class QBittorrentClient:
     def get_download_speed(self) -> float:
         """Current download speed in bytes/sec."""
         info = self._request("GET", "/api/v2/transfer/info").json()
+        self.download_limit = info.get("dl_rate_limit")
+        self.upload_limit = info.get("up_rate_limit")
         return float(info["dl_info_speed"])
 
     def set_download_limit(self, limit_bytes_per_sec: int) -> None:

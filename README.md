@@ -60,7 +60,14 @@ docker compose up -d
 
 bandwidtharr will join `DOCKER_NETWORK` and start managing both apps' speed
 limits immediately, including correcting any stale/manual limit already set
-on either one.
+on either one. Once a minute it checks the limits reported with each
+speed reading and restores managed caps that have drifted. It also
+reapplies them when a client returns from a confirmed outage.
+
+If one client briefly stops responding, normal redistribution pauses.
+A confirmed switch to a smaller WAN budget still caps the reachable
+client immediately. The unreachable client can only be updated once
+its API responds again.
 
 ## Configuration
 

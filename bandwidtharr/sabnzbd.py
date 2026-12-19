@@ -19,6 +19,7 @@ class SabnzbdClient:
         self.api_key = api_key
         self.timeout = timeout
         self.session = requests.Session()
+        self.download_limit: int | None = None
 
     def _call(self, params: dict) -> dict:
         params = {**params, "apikey": self.api_key, "output": "json"}
@@ -38,6 +39,8 @@ class SabnzbdClient:
     def get_download_speed(self) -> float:
         """Current download speed in bytes/sec."""
         data = self._call({"mode": "queue"})
+        raw = data["queue"].get("speedlimit_abs")
+        self.download_limit = int(raw) if str(raw).isdigit() else None
         return float(data["queue"]["kbpersec"]) * 1024
 
     def set_download_limit(self, limit_bytes_per_sec: int) -> None:

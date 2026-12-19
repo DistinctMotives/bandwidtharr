@@ -63,3 +63,11 @@ def test_no_credentials_never_logs_in(monkeypatch):
     )
 
     assert client.get_download_speed() == 0.0
+
+
+def test_speed_poll_captures_limits(monkeypatch):
+    client = QBittorrentClient("http://qbit.example")
+    info = {"dl_info_speed": 42, "dl_rate_limit": 12345, "up_rate_limit": 0}
+    monkeypatch.setattr(client, "_request", lambda *a: FakeResponse(json_data=info))
+    assert client.get_download_speed() == 42
+    assert (client.download_limit, client.upload_limit) == (12345, 0)
