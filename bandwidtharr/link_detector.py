@@ -51,13 +51,19 @@ def _encode_qname(hostname: str) -> bytes:
 
 def _skip_name(data: bytes, offset: int) -> int:
     """Return the offset just past a (possibly compressed) DNS name."""
-    length = data[offset]
-    if length & 0xC0 == 0xC0:  # compression pointer, always 2 bytes
-        return offset + 2
-    while length != 0:
-        offset += 1 + length
+    while offset < len(data):
         length = data[offset]
-    return offset + 1
+        if length == 0:
+            return offset + 1
+        # A pointer terminates the name, including after literal labels.
+        if length & 0xC0 == 0xC0:
+            if offset + 2 > len(data):
+                raise ValueError("truncated DNS compression pointer")
+            return offset + 2
+        if length > 63:
+            raise ValueError("unsupported DNS label type")
+        offset += 1 + length
+    raise ValueError("truncated DNS name")
 
 
 def _dns_query(hostname: str, resolver: str, timeout: float, qtype: int) -> bytes:
@@ -114,6 +120,8 @@ def _query_txt_record(hostname: str, resolver: str, timeout: float) -> str:
     character-string; the services this is used against return exactly
     one."""
     rdata = _dns_query(hostname, resolver, timeout, _QTYPE_TXT)
+    if not rdata or len(rdata) < 1 + rdata[0]:
+        raise ValueError("truncated DNS TXT record")
     return rdata[1:1 + rdata[0]].decode("ascii", errors="replace")
 
 
@@ -136,7 +144,10 @@ def _query_asn_org_name(ip: str, resolver: str, deadline: float) -> str:
     if not asn_parts or not asn_parts[0].isdigit():
         raise ValueError(f"unexpected origin ASN record for {ip}: {origin!r}")
     name_record = _query_txt_record(f"AS{asn_parts[0]}.asn.cymru.com", resolver, _remaining(deadline))
-    return name_record.split("|")[-1].strip()
+    fields = name_record.split("|", 4)
+    if len(fields) != 5 or fields[0].strip() != asn_parts[0] or not fields[4].strip():
+        raise ValueError("missing or inconsistent ASN organization record")
+    return fields[4].strip()
 
 
 def classify_isp(isp_string: str, backup_match: str) -> str:
@@ -208,6 +219,10 @@ class LinkStateTracker:
         self._pending: str | None = None
         self._pending_count = 0
         self._confirm_count = max(1, confirm_count)
+
+    @property
+    def pending(self) -> bool:
+        return self._pending is not None
 
     def observe(self, reading: str) -> str:
         if reading == self.confirmed:

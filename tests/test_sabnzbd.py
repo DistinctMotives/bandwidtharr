@@ -68,3 +68,23 @@ def test_speed_poll_captures_absolute_limit(monkeypatch):
     monkeypatch.setattr(client, "_call", lambda params: {"queue": queue})
     assert client.get_download_speed() == 2048
     assert client.download_limit == 12345
+
+
+@pytest.mark.parametrize("result", [{"status": False, "error": "rejected"}, {}, None, {"status": "false"}])
+def test_failed_speed_limit_is_not_acknowledged(monkeypatch, result):
+    client = SabnzbdClient("http://sab.example", "test")
+    monkeypatch.setattr(client, "_call", lambda params: result)
+    with pytest.raises(RuntimeError, match="did not confirm"):
+        client.set_download_limit(50000)
+
+
+def test_confirmed_speed_limit_and_minimum_readback(monkeypatch):
+    from bandwidtharr.main import limit_drifted
+
+    client = SabnzbdClient("http://sab.example", "test")
+    calls = []
+    monkeypatch.setattr(client, "_call", lambda params: calls.append(params) or {"status": True})
+    client.set_download_limit(50)
+    assert calls == [{"mode": "config", "name": "speedlimit", "value": 101}]
+    assert not limit_drifted(101, 50, client.normalized_limit, "sab download")
+    assert limit_drifted(102, 101, client.normalized_limit, "sab download")

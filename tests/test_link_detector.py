@@ -195,3 +195,67 @@ def test_asn_queries_use_cloudflare_not_dns_resolver(monkeypatch):
 
     assert a_resolvers == ["208.67.222.222"]
     assert txt_resolvers == ["1.1.1.1", "1.1.1.1"]
+
+
+@pytest.mark.parametrize("name", [
+    b"\x00", b"\x03www\x00", b"\xc0\x0c", b"\x03www\xc0\x0c",
+    b"\x03www\x03foo\xc0\x0c",
+])
+def test_skip_name_stops_after_end_or_compressed_suffix(name):
+    from bandwidtharr.link_detector import _skip_name
+
+    prefix = bytes(12) + b"\x03org\x00"
+    assert _skip_name(prefix + name + b"extra", len(prefix)) == len(prefix) + len(name)
+
+
+@pytest.mark.parametrize("name", [b"", b"\x03ww", b"\x03www\xc0", b"\x80"])
+def test_skip_name_rejects_invalid_names(name):
+    from bandwidtharr.link_detector import _skip_name
+
+    with pytest.raises(ValueError):
+        _skip_name(name, 0)
+
+
+@pytest.mark.parametrize("invalid", [
+    "", "64500 | NO | ripencc | 2020-01-01",
+    "64500 | NO | ripencc | 2020-01-01 |  ",
+    "64501 | NO | ripencc | 2020-01-01 | Other ISP",
+])
+def test_incomplete_organization_is_not_cached(monkeypatch, invalid):
+    import bandwidtharr.link_detector as ld
+
+    origin = "64500 | 203.0.113.0/24 | NO | ripencc | 2020-01-01"
+    valid = "64500 | NO | ripencc | 2020-01-01 | Example ISP"
+    records = iter([origin, invalid, origin, valid])
+    monkeypatch.setattr(ld, "_query_a_record", lambda *args: "203.0.113.7")
+    monkeypatch.setattr(ld, "_query_txt_record", lambda *args: next(records))
+    detector = AsnMatchDetector("host", "resolver", "Example")
+    with pytest.raises(RuntimeError, match="organization"):
+        detector.check()
+    assert detector.check() == (BACKUP, "Example ISP")
+
+
+def test_truncated_org_txt_cannot_be_classified(monkeypatch):
+    import bandwidtharr.link_detector as ld
+
+    monkeypatch.setattr(ld, "_dns_query", lambda *args: b"\x08short")
+    with pytest.raises(ValueError, match="truncated"):
+        ld._query_txt_record("host", "resolver", 1)
+
+
+def test_idle_confirmation_keeps_fast_cadence_across_lookup_failure():
+    from unittest.mock import Mock
+
+    from bandwidtharr.main import Config, Controller
+    from bandwidtharr.state import SharedState
+
+    cfg = Config(total=10000000, backup_total=1000000, link_detector_kind="public_ip")
+    detector = Mock()
+    detector.check.side_effect = [(BACKUP, "ISP"), TimeoutError(), (BACKUP, "ISP")]
+    controller = Controller(cfg, None, None, detector, SharedState())
+    for now in (0, 30):
+        controller._maybe_check_link(now, now, is_active=False)
+        assert controller.link_tracker.confirmed == PRIMARY
+        assert controller.next_link_check == now + 30
+    controller._maybe_check_link(60, 60, is_active=False)
+    assert controller.link_tracker.confirmed == BACKUP

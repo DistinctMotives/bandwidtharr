@@ -74,9 +74,10 @@ def run_simulation(total, qbit_app, sab_app, cycles, total_schedule=None, settle
             now, qbit_app.speed, sab_app.speed, current_total, ACTIVE_THRESHOLD, settle_seconds, link_changed,
         )
         if qbit_apply:
-            arbitrator.qbit_limit = new_qbit
+            arbitrator.record_qbit_apply(new_qbit, now)
         if sab_apply:
             arbitrator.sab_limit = new_sab
+        arbitrator.commit(now)
 
         qbit_speed = qbit_app.step(arbitrator.qbit_limit, cycle)
         sab_speed = sab_app.step(arbitrator.sab_limit, cycle)
@@ -245,9 +246,10 @@ def test_wan_failover_with_active_overshoot_correction_does_not_pin_qbit_at_floo
             now, qbit.speed, sab.speed, current_total, ACTIVE_THRESHOLD, SETTLE_SECONDS, link_changed,
         )
         if qbit_apply:
-            arbitrator.qbit_limit = new_qbit
+            arbitrator.record_qbit_apply(new_qbit, now)
         if sab_apply:
             arbitrator.sab_limit = new_sab
+        arbitrator.commit(now)
         qbit_speed = qbit.step(arbitrator.qbit_limit, cycle)
         sab_speed = sab.step(arbitrator.sab_limit, cycle)
         if cycle >= failover_cycle:
@@ -298,9 +300,10 @@ def test_qbit_outage_freezes_state_then_resumes_correctly():
                 now, qbit.speed, sab.speed, TOTAL, ACTIVE_THRESHOLD, SETTLE_SECONDS, False,
             )
             if qbit_apply:
-                arbitrator.qbit_limit = new_qbit
+                arbitrator.record_qbit_apply(new_qbit, now)
             if sab_apply:
                 arbitrator.sab_limit = new_sab
+            arbitrator.commit(now)
             qbit.step(arbitrator.qbit_limit, cycle)
             sab.step(arbitrator.sab_limit, cycle)
             now += POLL_INTERVAL
@@ -379,9 +382,10 @@ def _run_peer_outage(down, down_from, down_to, cycles, peer_keeps_transferring, 
             )
             pending_rebaseline = False
             if qbit_apply and (peer_ok or down != "qbit"):
-                arbitrator.qbit_limit = new_qbit
+                arbitrator.record_qbit_apply(new_qbit, now)
             if sab_apply and (peer_ok or down != "sab"):
                 arbitrator.sab_limit = new_sab
+            arbitrator.commit(now)
 
         idle = None
         if not peer_ok and not peer_keeps_transferring:
@@ -545,9 +549,10 @@ def test_flaky_link_detector_blips_are_debounced_before_reaching_arbitrator():
             now, qbit.speed, sab.speed, total_now, ACTIVE_THRESHOLD, SETTLE_SECONDS, link_changed,
         )
         if qbit_apply:
-            arbitrator.qbit_limit = new_qbit
+            arbitrator.record_qbit_apply(new_qbit, now)
         if sab_apply:
             arbitrator.sab_limit = new_sab
+        arbitrator.commit(now)
         qbit.step(arbitrator.qbit_limit, cycle)
         sab.step(arbitrator.sab_limit, cycle)
         now += POLL_INTERVAL

@@ -82,7 +82,7 @@ All configuration is via `.env` (see `.env.example`):
 | `SAB_API_KEY`                | SABnzbd API key                                                        | *(required)* |
 | `TOTAL_LIMIT_MBPS`           | Combined download budget to enforce                                    | `800` |
 | `WEB_PORT`                   | Port the dashboard listens on inside the container                     | `80` |
-| `QBIT_UPLOAD_LIMIT_MBPS`      | Optional static cap on qBittorrent's upload speed. Untouched unless set; not shown in the dashboard | *(blank)* |
+| `QBIT_UPLOAD_LIMIT_MBPS`      | Optional static cap on qBittorrent's upload speed. Leave blank to keep the existing cap unmanaged | *(blank)* |
 | `QBIT_UPLOAD_LIMIT_BACKUP_MBPS` | Optional different upload cap while on the backup link (requires `QBIT_UPLOAD_LIMIT_MBPS` to also be set) | *(blank)* |
 | `LINK_DETECTOR`               | `none` or `public_ip` -- see [WAN failover detection](#wan-failover-detection)    | `none` |
 
@@ -98,7 +98,14 @@ ever need one.
 ## Web dashboard
 
 Serves a live-updating page (1s refresh) showing each app's current
-speed/limit and a stacked usage graph against the budget line. It listens on
+download speed and limit, plus a stacked usage graph against the budget line.
+The dashboard clears disconnected clients' readings. Failed upload cap
+changes appear separately on the qBittorrent card until the next successful
+retry or a return to the previous cap. In `/api/state`, `qbit_upload_ok` is
+`null` when upload management is disabled or qBittorrent is unreachable.
+Upload errors appear in `qbit_upload_error` and leave download health unchanged.
+
+The dashboard listens on
 `WEB_PORT` **inside the container only** -- not published to the host by
 default, since it's meant to be reached from other containers on the same
 Docker network (e.g. a reverse proxy) rather than exposed directly. To
@@ -169,8 +176,8 @@ BACKUP_ISP_MATCH=Starlink,SpaceX,Space Exploration
   useful for finding your match value without waiting for a real failover.
   The dashboard shows live link state and a rolling log (last 50 events)
   of failover/recovery events, persisted to the `bandwidtharr_state`
-  volume so it survives restarts. The detected IP/ISP itself is never sent
-  to the browser -- only ever logged server-side (`docker logs`).
+  volume so it survives restarts. The browser receives the ISP organization
+  name in `link_isp`. The public IP address stays on the server.
 
 ### Slack notifications (optional)
 

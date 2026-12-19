@@ -65,6 +65,8 @@ def allocate(
       regardless of how small `total` is (there's no separate absolute
       floor value left to conflict with it).
     """
+    # Even a downloader pinned at the minimum share must count as active.
+    active_threshold = min(active_threshold, total * MIN_SHARE_FRACTION / 2)
     qbit_active = qbit_speed > active_threshold
     sab_active = sab_speed > active_threshold
 
@@ -167,31 +169,15 @@ class OvershootCompensator:
 
 
 class Arbitrator:
-    """Bundles allocate() + OvershootCompensator + the settle-timer gate
-    into the one per-cycle arbitration decision main.py's poll loop needs,
-    so it can be driven directly by a test (including realistic,
-    fluctuating simulations) without faking any I/O.
-
-    qbit_limit/sab_limit are the values actually applied via each app's
-    API -- set them directly after a successful set_download_limit() call;
-    step() never touches them itself, only recommends new values, so a
-    failed API call correctly leaves the tracked "currently applied"
-    value unchanged. qbit_fair_share is allocate()'s own bookkeeping and
-    IS updated internally by step(). It is never adjusted by the overshoot
-    penalty, so fairness never operates on penalty-adjusted share numbers
-    -- but it's not a perfect isolation: allocate() classifies each app
-    against its own current share, and a qbit pinned at its (penalty-
-    reduced) applied limit reports a speed that can read as "slack"
-    against the un-penalized fair share, compounding the shrink by up to
-    one headroom step. That is bounded and self-correcting once the
-    penalty decays (sim-verified by
-    test_persistent_overshoot_stays_bounded_and_sab_does_not_wander) -- a
-    deliberate trade against letting the penalty feed back into fairness
-    bookkeeping directly.
+    """Plan a split with step(), record individual successful writes via
+    the limit setters, then commit() the split after all required writes.
+    A partial failure leaves both fair shares and their timer untouched.
+    The next poll recalculates from that baseline with fresh demand.
     """
 
     def __init__(self, total: float):
-        self.qbit_fair_share = total
+        self.qbit_fair_share = self.sab_fair_share = total
+        self._pending_shares = None
         # Assumed, not known: whatever the apps really have is unknown
         # until the caller records a successful apply through the setters
         # below, and step() keeps recommending an apply until then (see
@@ -226,6 +212,11 @@ class Arbitrator:
         self._sab_limit = value
         self._sab_limit_known = True
 
+    def record_qbit_apply(self, target: float, now: float) -> None:
+        """Start the correction timer only after a successful write."""
+        self.qbit_limit = target
+        self.last_qbit_apply_at = now
+
     def step(
         self,
         now: float,
@@ -243,31 +234,9 @@ class Arbitrator:
         stale -- a WAN budget swap, or an app returning from a confirmed
         outage during which the other held the whole budget -- and both
         apps should restart from a neutral half/half baseline."""
-        first_cycle, self._first_cycle = self._first_cycle, False
-
-        # SAB has no separate fair-share bookkeeping: its share IS its
-        # applied limit (always total minus qbit's share). A rebaseline
-        # therefore feeds allocate() a neutral half as SAB's share without
-        # writing it to self.sab_limit -- that stays what's really applied
-        # until the caller's (forced, see below) apply succeeds, which is
-        # what keeps it truthful if that apply fails or SAB is unreachable.
-        sab_share = total / 2 if rebaseline else self.sab_limit
-        if rebaseline:
-            # A WAN failover budget swap invalidates any existing share as
-            # a fraction of the OLD total -- reset to a neutral baseline on
-            # the new one, same as allocate()'s own first-both-active
-            # reset. Without this, allocate()'s defensive floor/ceiling
-            # clamp (relative to the NEW total) can force a spurious jump
-            # completely disconnected from actual demand, e.g. recovering
-            # from a converged 25/25 split on a 50 Mbps backup link to an
-            # 800 Mbps primary would otherwise force qbit up to 80 Mbps
-            # immediately (10% of the new total), purely because 25 fell
-            # below that floor -- not because of any fairness decision.
-            # A peer returning from a confirmed outage is the same
-            # situation from the other side: the survivor's fair share
-            # drifted to the whole budget while it ran alone, and resuming
-            # from 100/0 would clamp the returning app to the floor.
-            self.qbit_fair_share = total / 2
+        # A new WAN or returning peer starts from a neutral split.
+        qbit_share = total / 2 if rebaseline else self.qbit_fair_share
+        sab_share = total / 2 if rebaseline else self.sab_fair_share
 
         if total != self._last_total:
             # The overshoot penalty is sized against the total it was built
@@ -286,58 +255,32 @@ class Arbitrator:
             self.overshoot_compensator = OvershootCompensator()
             self._last_total = total
 
-        new_qbit_fair_share, new_sab_limit = allocate(
-            qbit_speed, sab_speed, self.qbit_fair_share, sab_share, total, active_threshold,
-        )
-        fairness_allowed = (
-            first_cycle or rebaseline
-            or now - self.last_reallocation_at >= reallocation_settle_seconds
-        )
-        fairness_changed = new_qbit_fair_share != self.qbit_fair_share or new_sab_limit != self.sab_limit
+        proposed = allocate(qbit_speed, sab_speed, qbit_share, sab_share, total, active_threshold)
+        current = (self.qbit_fair_share, self.sab_fair_share)
+        # The idle policy permits two full ceilings. As soon as both apps
+        # download, restore a split without waiting out the previous timer.
+        resumed = min(current) >= round(total) and max(proposed) < round(total)
+        due = now - self.last_reallocation_at >= reallocation_settle_seconds
+        change = self._first_cycle or rebaseline or resumed or (due and proposed != current)
+        self._pending_shares = proposed if change else current
+        qbit_base, sab_target = self._pending_shares
 
-        overshoot_penalty = self.overshoot_compensator.update(qbit_speed + sab_speed, total)
-        # The faster correction timer may only adjust the committed share.
-        # A proposed transfer must wait for SAB's matching update.
-        base_share = new_qbit_fair_share if fairness_allowed else self.qbit_fair_share
-        new_qbit_limit = base_share
-        if overshoot_penalty > 0:
-            new_qbit_limit = max(total * MIN_SHARE_FRACTION, base_share - overshoot_penalty)
+        penalty = self.overshoot_compensator.update(qbit_speed + sab_speed, total)
+        qbit_target = max(total * MIN_SHARE_FRACTION, qbit_base - penalty)
+        # Penalty-only changes, including clearing the final penalty, have
+        # their own timer even after the fairness window has expired.
+        if not change and now - self.last_qbit_apply_at < overshoot_settle_seconds:
+            qbit_target = self.qbit_limit
+        apply_qbit = not self._qbit_limit_known or qbit_target != self.qbit_limit
+        apply_sab = not self._sab_limit_known or sab_target != self.sab_limit
+        return qbit_target, apply_qbit, sab_target, apply_sab, penalty
 
-        # Overshoot correction reacts faster than fairness reallocation (it's
-        # a budget-safety mechanism, not a fairness one), but still needs
-        # its own settle gate -- otherwise a penalty that's merely decaying
-        # by a fixed fraction each cycle (or growing by a slightly different
-        # amount each cycle) forces a new limit to be pushed to qBittorrent
-        # on literally every poll, never giving its own rate limiter a
-        # stable target to actually settle into.
-        overshoot_apply = overshoot_penalty > 0 and new_qbit_limit != self.qbit_limit and (
-            first_cycle or rebaseline or now - self.last_qbit_apply_at >= overshoot_settle_seconds
-        )
-
-        # A rebaseline bypasses the settle gate (via fairness_allowed) but is
-        # otherwise an ordinary decision: nothing is re-applied when the new
-        # value already matches what the app has -- a no-op set would only
-        # restart the overshoot settle window for nothing. An app whose
-        # real limit isn't known yet is the exception: the tracked values
-        # start as an assumption (see __init__), and whatever stale/manual
-        # limit an app actually has must be overwritten even if the
-        # decision happens to be "full budget" -- which it always is while
-        # at most one app is active. Keyed on a confirmed apply rather than
-        # on the first cycle alone, so a first apply that fails (or never
-        # happens, the app being unreachable) is retried instead of
-        # leaving the stale limit in place for good.
-        qbit_should_apply = (
-            not self._qbit_limit_known
-            or (fairness_allowed and new_qbit_limit != self.qbit_limit)
-            or overshoot_apply
-        )
-        sab_should_apply = not self._sab_limit_known or (fairness_allowed and new_sab_limit != self.sab_limit)
-
-        if qbit_should_apply:
-            self.last_qbit_apply_at = now
-
-        if fairness_changed and fairness_allowed:
-            self.qbit_fair_share = new_qbit_fair_share
+    def commit(self, now: float) -> None:
+        """Accept the plan once all reachable clients have acknowledged it."""
+        if self._pending_shares is None:
+            raise RuntimeError("no allocation to commit")
+        if self._pending_shares != (self.qbit_fair_share, self.sab_fair_share):
+            self.qbit_fair_share, self.sab_fair_share = self._pending_shares
             self.last_reallocation_at = now
-
-        return new_qbit_limit, qbit_should_apply, new_sab_limit, sab_should_apply, overshoot_penalty
+        self._pending_shares = None
+        self._first_cycle = False

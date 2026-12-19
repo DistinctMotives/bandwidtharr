@@ -58,3 +58,24 @@ def test_update_without_link_event_does_not_touch_persisted_file(tmp_path):
     state = SharedState(link_events_file=str(events_file))
     state.update(**_update_kwargs(link_event=None))
     assert not events_file.exists()
+
+
+def test_link_events_invalid_top_level_starts_empty(tmp_path):
+    path = tmp_path / "events.json"
+    for value in (None, {}, True, 1, "text"):
+        path.write_text(json.dumps(value))
+        assert SharedState(link_events_file=str(path)).snapshot()["link_events"] == []
+
+
+def test_link_events_skip_invalid_rows_preserving_valid_history(tmp_path):
+    path = tmp_path / "events.json"
+    valid = [1, "primary", "backup", 800, 50]
+    recovery = [2, "backup", "primary", 50, 800]
+    path.write_text(json.dumps([
+        valid, None, "wrong", [], [1, "primary", "backup", 50],
+        [2, "other", "backup", 50, 50], [2, "primary", "primary", 50, 50],
+        [False, "primary", "backup", 50, 50], [1, "primary", "backup", "50", 50],
+        [1, "backup", "primary", 50, float("nan")], recovery,
+    ]))
+    state = SharedState(link_events_file=str(path))
+    assert state.snapshot()["link_events"] == [tuple(valid), tuple(recovery)]

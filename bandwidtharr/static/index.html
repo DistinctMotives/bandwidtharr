@@ -157,7 +157,7 @@
     color: var(--dim);
     font-variant-numeric: tabular-nums;
   }
-  .channel-limit.error { color: var(--fault); }
+  .channel-limit.error { color: var(--fault); overflow-wrap: anywhere; }
 
   .budget-row {
     display: flex;
@@ -236,6 +236,7 @@
         <div class="reading" id="qbit-speed">&mdash;</div>
         <div class="meter-track"><div class="meter-fill" id="qbit-bar" style="background:var(--ch-qbit); width:0%"></div></div>
         <div class="channel-limit" id="qbit-limit">limit &mdash;</div>
+        <div class="channel-limit error" id="qbit-upload-error" role="status" hidden></div>
       </div>
       <div class="channel">
         <div class="channel-label">
@@ -268,6 +269,7 @@
 
 <script>
 const qbitSpeedEl = document.getElementById('qbit-speed');
+const qbitUploadErrorEl = document.getElementById('qbit-upload-error');
 const qbitLimitEl = document.getElementById('qbit-limit');
 const qbitBarEl = document.getElementById('qbit-bar');
 const qbitStatusDotEl = document.getElementById('qbit-status-dot');
@@ -376,6 +378,8 @@ function updateCard(speedEl, limitEl, barEl, statusDotEl, speed, limit, ok, erro
     limitEl.classList.remove('error');
     barEl.style.width = Math.min(100, (speed / Math.max(limit, 1)) * 100) + '%';
   } else {
+    speedEl.textContent = '—';
+    barEl.style.width = '0%';
     limitEl.textContent = error || 'unreachable';
     limitEl.classList.add('error');
   }
@@ -455,6 +459,9 @@ async function poll() {
     updateCard(qbitSpeedEl, qbitLimitEl, qbitBarEl, qbitStatusDotEl, qbitSpeed, qbitLimit, s.qbit_ok, s.qbit_error);
     updateCard(sabSpeedEl, sabLimitEl, sabBarEl, sabStatusDotEl, sabSpeed, sabLimit, s.sab_ok, s.sab_error);
 
+    qbitUploadErrorEl.hidden = s.qbit_upload_ok !== false;
+    qbitUploadErrorEl.textContent = qbitUploadErrorEl.hidden ? '' : 'Upload cap failed · ' + s.qbit_upload_error;
+
     if (s.qbit_ok && s.sab_ok) {
       totalLineEl.textContent = fmt(qbitSpeed + sabSpeed) + ' / ' + fmt(total);
     } else {
@@ -472,11 +479,9 @@ async function poll() {
     }
   } catch (e) {
     totalLineEl.textContent = 'dashboard connection lost';
-    [qbitStatusDotEl, sabStatusDotEl].forEach(el => {
-      el.classList.remove('ok');
-      el.classList.add('error');
-      el.title = 'lost contact with bandwidtharr itself';
-    });
+    qbitUploadErrorEl.hidden = true;
+    updateCard(qbitSpeedEl, qbitLimitEl, qbitBarEl, qbitStatusDotEl, 0, 0, false, 'dashboard offline');
+    updateCard(sabSpeedEl, sabLimitEl, sabBarEl, sabStatusDotEl, 0, 0, false, 'dashboard offline');
   }
 }
 

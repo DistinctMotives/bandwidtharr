@@ -144,10 +144,14 @@ class Config:
         )
 
 
-def limit_drifted(actual: int | None, expected: float | None) -> bool:
-    if expected is None or not isinstance(actual, (int, float)):
+def limit_drifted(actual: int | None, expected: float | None, normalize, label: str) -> bool:
+    if expected is None:
         return False
-    return (actual == 0) != (expected == 0) or abs(actual - int(expected)) >= 1024
+    if type(actual) is not int and not (isinstance(actual, float) and math.isfinite(actual)):
+        log.debug("%s limit readback unavailable", label)
+        return False
+    requested = int(expected)
+    return actual not in (requested, normalize(requested))
 
 
 class AppHealth:
@@ -161,6 +165,7 @@ class AppHealth:
         self.name = name
         self.next_limit_check = 0.0
         self.refresh_download = False
+        self.set_fail_count = 0
         self.fail_count = 0
         self.unreachable_since: float | None = None
 
@@ -222,9 +227,8 @@ class Controller:
         self.last_link_check_at: float | None = None
         self.link_fail_count = 0
         self.last_applied_upload_limit: float | None = None
+        self.qbit_upload_error: str | None = None
         self.qbit_upload_fail_count = 0
-        self.qbit_set_fail_count = 0
-        self.sab_set_fail_count = 0
         # Sticky "the current shares are stale, start both apps from a
         # neutral baseline" request for the Arbitrator -- raised by a
         # confirmed link flip or by an app returning from a confirmed
@@ -286,6 +290,11 @@ class Controller:
             total=effective_total, qbit_speed=qbit_speed, qbit_limit=arbitrator.qbit_limit,
             sab_speed=sab_speed, sab_limit=arbitrator.sab_limit,
             qbit_ok=qbit_ok, sab_ok=sab_ok, qbit_error=qbit_error, sab_error=sab_error,
+            qbit_upload_ok=(
+                None if cfg.qbit_upload_limit is None or self.qbit_health.unreachable_since is not None
+                else self.qbit_upload_error is None
+            ),
+            qbit_upload_error=self.qbit_upload_error if self.qbit_health.unreachable_since is None else None,
             link_enabled=cfg.link_enabled, active_link=self.link_tracker.confirmed,
             link_ok=self.link_ok, link_error=self.link_error, link_isp=self.link_isp,
             last_link_check_at=self.last_link_check_at, next_link_check=now + (self.next_link_check - mono_now),
@@ -316,9 +325,12 @@ class Controller:
             health.next_limit_check = mono_now + LIMIT_CHECK_SECONDS
             is_qbit = health is self.qbit_health
             expected = self.arbitrator.qbit_limit if is_qbit else self.arbitrator.sab_limit
-            if recovered or limit_drifted(client.download_limit, expected):
+            normalize = QBittorrentClient.normalized_limit if is_qbit else SabnzbdClient.normalized_limit
+            if recovered or limit_drifted(client.download_limit, expected, normalize, f"{health.name} download"):
                 health.refresh_download = True
-            if is_qbit and (recovered or limit_drifted(client.upload_limit, self.last_applied_upload_limit)):
+            if is_qbit and (recovered or limit_drifted(
+                client.upload_limit, self.last_applied_upload_limit, normalize, "qbit upload",
+            )):
                 self.last_applied_upload_limit = None
         return speed, None
 
@@ -351,6 +363,10 @@ class Controller:
             self.link_fail_count += 1
             if should_log_repeated_failure(self.link_fail_count):
                 log.warning("link detector check failed (%dx): %s", self.link_fail_count, e)
+        # Confirm a potential switch promptly even when idle, including
+        # retries after a transient lookup failure.
+        if self.link_tracker.pending:
+            interval = min(interval, cfg.link_check_interval)
         self.next_link_check = mono_now + interval
         return link_event
 
@@ -392,11 +408,14 @@ class Controller:
             if self.link_tracker.confirmed == BACKUP and cfg.qbit_upload_limit_backup is not None
             else cfg.qbit_upload_limit
         )
+        self.qbit_upload_error = None
         if effective_upload_limit == self.last_applied_upload_limit:
+            self.qbit_upload_fail_count = 0
             return
         try:
             self.qbit.set_upload_limit(int(effective_upload_limit))
         except Exception as e:
+            self.qbit_upload_error = str(e) or "upload limit write failed"
             self.qbit_upload_fail_count += 1
             if should_log_repeated_failure(self.qbit_upload_fail_count):
                 log.warning("failed to set qbit upload limit (%dx): %s", self.qbit_upload_fail_count, e)
@@ -420,7 +439,7 @@ class Controller:
         cfg = self.config
         arbitrator = self.arbitrator
         if ready:
-            new_qbit_limit, qbit_should_apply, new_sab_limit, sab_should_apply, overshoot_penalty = arbitrator.step(
+            new_qbit_limit, qbit_should_apply, new_sab_limit, sab_should_apply, _ = arbitrator.step(
                 now=now,
                 qbit_speed=qbit_speed,
                 sab_speed=sab_speed,
@@ -430,59 +449,58 @@ class Controller:
                 rebaseline=self.pending_rebaseline,
                 overshoot_settle_seconds=cfg.overshoot_settle_seconds,
             )
-            self.pending_rebaseline = False
         else:
-            # Freeze sharing during a brief outage, but enforce a smaller
-            # WAN ceiling immediately. Keep the rebaseline pending.
-            qbit_should_apply = sab_should_apply = False
-            overshoot_penalty = 0.0
-
-        # Also retry a failed ceiling reduction on the next poll, even
-        # when the normal settle timer would suppress the write.
-        if not qbit_should_apply:
+            # No redistribution during a brief outage. A smaller WAN ceiling
+            # and drift repairs still apply to whichever client is reachable.
             new_qbit_limit = min(arbitrator.qbit_limit, effective_total)
-            qbit_should_apply = self.qbit_health.refresh_download or arbitrator.qbit_limit > effective_total
-        if not sab_should_apply:
             new_sab_limit = min(arbitrator.sab_limit, effective_total)
-            sab_should_apply = self.sab_health.refresh_download or arbitrator.sab_limit > effective_total
-        qbit_set_error, sab_set_error = None, None
+            qbit_should_apply = new_qbit_limit < arbitrator.qbit_limit
+            sab_should_apply = new_sab_limit < arbitrator.sab_limit
 
-        if qbit_should_apply and qbit_ok:
+        writes = []
+        if qbit_ok and (qbit_should_apply or self.qbit_health.refresh_download):
+            writes.append((self.qbit_health, self.qbit, arbitrator.qbit_limit, new_qbit_limit))
+        if sab_ok and (sab_should_apply or self.sab_health.refresh_download):
+            writes.append((self.sab_health, self.sab, arbitrator.sab_limit, new_sab_limit))
+
+        # A failed reduction must never fund an increase. Independent cuts
+        # still proceed, particularly when both need a smaller WAN ceiling.
+        def increases_limit(write):
+            health, client, old, target = write
+            # When repairing a changed or reset cap, order against the
+            # observed value. An unlimited client (0) needs a reduction.
+            if health.refresh_download and isinstance(client.download_limit, (int, float)):
+                old = client.download_limit or math.inf
+            return target > old
+
+        errors = {}
+        reduction_failed = False
+        for write in sorted(writes, key=increases_limit):
+            if reduction_failed and increases_limit(write):
+                continue
+            health, client, old, target = write
             try:
-                self.qbit.set_download_limit(int(new_qbit_limit))
-                log.info(
-                    "qbit limit %.0f -> %.0f Mbps%s",
-                    arbitrator.qbit_limit * 8 / 1_000_000, new_qbit_limit * 8 / 1_000_000,
-                    f" (overshoot -{overshoot_penalty * 8 / 1_000_000:.0f}Mbps)" if overshoot_penalty > 0 else "",
-                )
-                arbitrator.qbit_limit = new_qbit_limit
-                self.qbit_health.refresh_download = False
-                self.qbit_set_fail_count = 0
-            except Exception as e:
-                qbit_set_error = str(e)
-                # Throttled like the read failures: an app whose limit isn't
-                # known yet is retried every cycle (see Arbitrator.step()).
-                self.qbit_set_fail_count += 1
-                if should_log_repeated_failure(self.qbit_set_fail_count):
-                    log.warning("failed to set qbit limit (%dx): %s", self.qbit_set_fail_count, e)
+                client.set_download_limit(int(target))
+            except Exception as exc:
+                reduction_failed |= not increases_limit(write)
+                errors[health.name] = str(exc)
+                health.set_fail_count += 1
+                if should_log_repeated_failure(health.set_fail_count):
+                    log.warning("failed to set %s limit (%dx): %s", health.name, health.set_fail_count, exc)
+                continue
 
-        if sab_should_apply and sab_ok:
-            try:
-                self.sab.set_download_limit(int(new_sab_limit))
-                log.info(
-                    "sab limit %.0f -> %.0f Mbps",
-                    arbitrator.sab_limit * 8 / 1_000_000, new_sab_limit * 8 / 1_000_000,
-                )
-                arbitrator.sab_limit = new_sab_limit
-                self.sab_health.refresh_download = False
-                self.sab_set_fail_count = 0
-            except Exception as e:
-                sab_set_error = str(e)
-                self.sab_set_fail_count += 1
-                if should_log_repeated_failure(self.sab_set_fail_count):
-                    log.warning("failed to set sab limit (%dx): %s", self.sab_set_fail_count, e)
+            log.info("%s limit %.1f -> %.1f Mbps", health.name, old * 8e-6, target * 8e-6)
+            health.refresh_download = False
+            health.set_fail_count = 0
+            if health is self.qbit_health:
+                arbitrator.record_qbit_apply(target, now)
+            else:
+                arbitrator.sab_limit = target
 
-        return qbit_set_error, sab_set_error
+        if ready and not errors:
+            arbitrator.commit(now)
+            self.pending_rebaseline = False
+        return errors.get("qbit"), errors.get("sab")
 
 
 def main() -> None:

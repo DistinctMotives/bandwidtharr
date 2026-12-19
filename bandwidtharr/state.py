@@ -1,13 +1,29 @@
 import json
 import logging
+import math
 import os
 import threading
 import time
 from collections import deque
 
-from bandwidtharr.link_detector import PRIMARY
+from bandwidtharr.link_detector import BACKUP, PRIMARY
 
 log = logging.getLogger("bandwidtharr.state")
+
+
+def _valid_link_event(event) -> bool:
+    if not isinstance(event, list) or len(event) != 5:
+        return False
+    timestamp, previous, current, old_mbps, new_mbps = event
+    if (previous, current) not in ((PRIMARY, BACKUP), (BACKUP, PRIMARY)):
+        return False
+    try:
+        return all(
+            type(value) in (float, int) and math.isfinite(value) and value >= 0
+            for value in (timestamp, old_mbps, new_mbps)
+        )
+    except OverflowError:
+        return False
 
 
 class SharedState:
@@ -25,6 +41,7 @@ class SharedState:
         self._latest: dict = dict(
             total=0.0, qbit_speed=0.0, qbit_limit=0.0, sab_speed=0.0, sab_limit=0.0,
             qbit_ok=False, sab_ok=False, qbit_error=None, sab_error=None,
+            qbit_upload_ok=None, qbit_upload_error=None,
             link_enabled=False, active_link=PRIMARY, link_ok=True, link_error=None, link_isp="",
             last_link_check_at=None, next_link_check=None,
         )
@@ -40,7 +57,10 @@ class SharedState:
             return []
         try:
             with open(self._link_events_file) as f:
-                events = [tuple(e) for e in json.load(f)]
+                entries = json.load(f)
+            if not isinstance(entries, list):
+                return []
+            events = [tuple(e) for e in entries if _valid_link_event(e)]
             log.info(
                 "state: loaded %d persisted failover log entries from %s",
                 len(events), self._link_events_file,

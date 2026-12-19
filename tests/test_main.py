@@ -318,7 +318,7 @@ def test_repeated_limit_set_failures_are_log_throttled(caplog):
     # a success resets the count, so the next failure streak logs again
     h.qbit.fail_sets = False
     h.run()
-    assert h.controller.qbit_set_fail_count == 0
+    assert h.controller.qbit_health.set_fail_count == 0
 
 
 def link_harness(**overrides):
@@ -517,3 +517,86 @@ def test_failed_ceiling_reduction_retries_inside_settle_window():
     assert not h.run(2)["qbit_ok"]
     h.qbit.fail_sets = False
     assert h.run()["qbit_limit"] == BACKUP_TOTAL
+
+
+@pytest.mark.parametrize("donor", ["qbit", "sab"])
+@pytest.mark.parametrize("failure", ["reduction", "increase"])
+def test_transfer_commits_only_after_ordered_writes(donor, failure, monkeypatch):
+    h = Harness(total=mbps_to_bytes(100))
+    h.qbit.speed = h.sab.speed = mbps_to_bytes(50)
+    h.run(10)
+    a = h.controller.arbitrator
+    last_change = a.last_reallocation_at
+    giver = getattr(h, donor)
+    receiver = h.sab if giver is h.qbit else h.qbit
+    giver.speed = mbps_to_bytes(10)
+    failed = giver if failure == "reduction" else receiver
+    failed.fail_sets = True
+    calls = []
+    for app in (giver, receiver):
+        def record(value, client=app, send=app.set_download_limit):
+            calls.append(client)
+            send(value)
+        monkeypatch.setattr(app, "set_download_limit", record)
+
+    h.run()
+    assert calls == ([giver] if failed is giver else [giver, receiver])
+    assert a.qbit_fair_share == a.sab_fair_share == mbps_to_bytes(50)
+    assert a.last_reallocation_at == last_change
+    assert a.qbit_limit + a.sab_limit <= mbps_to_bytes(100)
+    failed.fail_sets = False
+    calls.clear()
+    retry_at = h.clock.t
+    h.run()
+    assert calls == ([giver, receiver] if failed is giver else [receiver])
+    assert a.last_reallocation_at == retry_at
+    assert giver.download_limits[-1] == mbps_to_bytes(20)
+    assert receiver.download_limits[-1] == mbps_to_bytes(80)
+
+
+def test_resuming_after_idle_restores_split_on_first_poll():
+    h = Harness(total=mbps_to_bytes(100))
+    h.qbit.speed = h.sab.speed = mbps_to_bytes(50)
+    h.run(10)
+    h.sab.speed = 0
+    assert h.run()["qbit_limit"] == mbps_to_bytes(100)
+    h.qbit.speed = h.sab.speed = mbps_to_bytes(70)
+    snap = h.run()
+    assert snap["qbit_limit"] == snap["sab_limit"] == mbps_to_bytes(50)
+
+
+@pytest.mark.parametrize("budget", [1, 4, 8])
+def test_small_budget_stays_split_at_full_demand(budget):
+    h = Harness(total=mbps_to_bytes(budget))
+    h.qbit.speed = h.sab.speed = mbps_to_bytes(budget)
+    for _ in range(40):
+        snap = h.run()
+        h.qbit.speed, h.sab.speed = snap["qbit_limit"], snap["sab_limit"]
+        assert h.qbit.speed == h.sab.speed == mbps_to_bytes(budget / 2)
+
+
+def test_correction_respects_timer_after_fairness_window_expires():
+    h = Harness(total=mbps_to_bytes(100))
+    h.qbit.speed = h.sab.speed = mbps_to_bytes(50)
+    h.run(11)
+    h.qbit.speed = mbps_to_bytes(55)
+    h.run(6)
+    assert h.qbit.download_limits == [mbps_to_bytes(50), mbps_to_bytes(48)]
+    h.run()
+    assert h.qbit.download_limits[-1] == mbps_to_bytes(38)
+
+
+def test_reconciliation_orders_by_observed_caps_and_retries():
+    h = Harness(total=mbps_to_bytes(100))
+    h.qbit.speed = h.sab.speed = mbps_to_bytes(50)
+    h.run(20)
+    h.clear_applied()
+    # The cached caps are both 50, but SAB is now unlimited.
+    h.qbit.download_limit = mbps_to_bytes(20)
+    h.sab.download_limit = 0
+    h.sab.fail_sets = True
+    assert not h.run()["sab_ok"]
+    assert not h.qbit.download_limits
+    h.sab.fail_sets = False
+    h.run()
+    assert h.qbit.download_limits == h.sab.download_limits == [mbps_to_bytes(50)]

@@ -43,9 +43,17 @@ class SabnzbdClient:
         self.download_limit = int(raw) if str(raw).isdigit() else None
         return float(data["queue"]["kbpersec"]) * 1024
 
-    def set_download_limit(self, limit_bytes_per_sec: int) -> None:
+    @staticmethod
+    def normalized_limit(value: int) -> int:
         # A value that lands in 1-100 would be misread as a percentage instead
         # of an absolute speed, so nudge it just outside that band -- 101
         # bytes/sec is negligible next to any speed we'd realistically set.
-        value = max(101, int(limit_bytes_per_sec))
-        self._call({"mode": "config", "name": "speedlimit", "value": value})
+        return max(101, value)
+
+    def set_download_limit(self, limit_bytes_per_sec: int) -> None:
+        value = self.normalized_limit(int(limit_bytes_per_sec))
+        result = self._call({"mode": "config", "name": "speedlimit", "value": value})
+        # Config writes can report a rejection in a successful HTTP response.
+        # Don't copy arbitrary server messages to the dashboard.
+        if not isinstance(result, dict) or result.get("status") is not True or result.get("error"):
+            raise RuntimeError("SABnzbd did not confirm the speed limit change")

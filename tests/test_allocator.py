@@ -116,9 +116,10 @@ def _run_loop(
             now, qbit_speed, sab_speed, TOTAL, ACTIVE, settle_seconds, link_changed,
         )
         if qbit_apply:
-            arbitrator.qbit_limit = new_qbit
+            arbitrator.record_qbit_apply(new_qbit, now)
         if sab_apply:
             arbitrator.sab_limit = new_sab
+        arbitrator.commit(now)
         qbit_speed = min(qbit_true_max, arbitrator.qbit_limit)
         sab_speed = min(sab_true_max, arbitrator.sab_limit)
         now += poll_interval
@@ -212,6 +213,7 @@ def test_arbitrator_recovers_from_backup_to_primary_immediately():
         now, TOTAL * 0.5, TOTAL * 0.5, backup_total, ACTIVE, 30.0, rebaseline=True,
     )
     arbitrator.qbit_limit, arbitrator.sab_limit = new_qbit, new_sab
+    arbitrator.commit(now)
     assert new_qbit == new_sab == round(backup_total / 2)
 
     # recover back to primary
@@ -307,6 +309,7 @@ def test_first_cycle_applies_even_when_decision_matches_the_assumed_limits():
 
         # ...and only the first: the same decision next cycle is a no-op
         arbitrator.qbit_limit, arbitrator.sab_limit = new_qbit, new_sab
+        arbitrator.commit(0.0)
         _q, qbit_apply, _s, sab_apply, _p = arbitrator.step(
             3.0, qbit_speed, sab_speed, TOTAL, ACTIVE, 30.0, False,
         )
@@ -336,8 +339,11 @@ def test_overshoot_correction_is_debounced_not_applied_every_cycle():
             overshoot_settle_seconds=15.0,
         )
         if qbit_apply:
-            arbitrator.qbit_limit = new_qbit
+            arbitrator.record_qbit_apply(new_qbit, now)
             apply_count += 1
+        if _sab_apply:
+            arbitrator.sab_limit = _new_sab
+        arbitrator.commit(now)
         if penalty > 0:
             penalty_active_cycles += 1
             if not qbit_apply:
@@ -369,6 +375,7 @@ def test_failed_first_apply_is_retried_until_one_succeeds():
     assert not qbit_apply
     assert sab_apply
     arbitrator.sab_limit = new_sab
+    arbitrator.commit(9.0)
 
     _q, qbit_apply, _s, sab_apply, _p = arbitrator.step(12.0, 0.0, 0.0, TOTAL, ACTIVE, 30.0, False)
     assert not qbit_apply and not sab_apply

@@ -71,3 +71,21 @@ def test_speed_poll_captures_limits(monkeypatch):
     monkeypatch.setattr(client, "_request", lambda *a: FakeResponse(json_data=info))
     assert client.get_download_speed() == 42
     assert (client.download_limit, client.upload_limit) == (12345, 0)
+
+
+@pytest.mark.parametrize("actual,target,drift", [
+    (1024, 1, False), (1024, 1900, False), (1900, 1900, False),
+    (2048, 1900, True), (0, 1, True), (0, 0, False), (1024, 0, True),
+])
+def test_kib_limit_normalization(actual, target, drift):
+    from bandwidtharr.main import limit_drifted
+
+    assert limit_drifted(actual, target, QBittorrentClient.normalized_limit, "qbit download") is drift
+
+
+def test_missing_readback_is_logged(caplog):
+    from bandwidtharr.main import limit_drifted
+
+    with caplog.at_level("DEBUG"):
+        assert not limit_drifted(None, 100, QBittorrentClient.normalized_limit, "qbit upload")
+    assert "qbit upload limit readback unavailable" in caplog.text

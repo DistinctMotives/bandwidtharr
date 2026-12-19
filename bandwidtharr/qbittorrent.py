@@ -40,6 +40,11 @@ class QBittorrentClient:
         resp.raise_for_status()
         return resp
 
+    @staticmethod
+    def normalized_limit(value: int) -> int:
+        """qBittorrent stores whole KiB/s, with one KiB/s minimum when capped."""
+        return max(1, value // 1024) * 1024 if value > 0 else 0
+
     def get_download_speed(self) -> float:
         """Current download speed in bytes/sec."""
         info = self._request("GET", "/api/v2/transfer/info").json()
